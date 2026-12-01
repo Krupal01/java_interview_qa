@@ -1,6 +1,8 @@
-# React JS: Quick Guide (Beginner to Advanced)
+# React JS: Interview Guide (Beginner to Senior / 10+ Years)
 
-Every concept has a **definition**, a **why**, and a **small example**. Each section is self-contained.
+Every concept has a **definition**, a **why**, and a **small example**. The guide moves from fundamentals to senior-level design trade-offs and interview discussion points.
+
+**Scope:** this is React-focused, not a complete FAANG frontend interview syllabus. Frontend loops can also test JavaScript/TypeScript, browser APIs, CSS/layout, accessibility, data structures, and frontend system design.
 
 ---
 
@@ -25,6 +27,8 @@ Every concept has a **definition**, a **why**, and a **small example**. Each sec
 17. [Large-Scale App Architecture and Folder Structure](#17-large-scale-app-architecture-and-folder-structure)
 18. [Outside Topics (Ecosystem)](#18-outside-topics-ecosystem)
 19. [Best Practices Checklist](#19-best-practices-checklist)
+20. [Senior-Level Interview Discussion](#20-senior-level-interview-discussion)
+21. [React-Specific Interview Question Bank](#21-react-specific-interview-question-bank)
 
 ---
 
@@ -967,6 +971,54 @@ export function AuthProvider({ children }) {
 export const useAuth = () => useContext(AuthContext);
 ```
 
+This small example persists a user object only to keep the routing demo simple. In production, do not treat that cached object as a valid session: restore auth state by checking the server session (for example, a `/me` endpoint) and represent the initial state as **checking**, **authenticated**, or **anonymous** so protected routes do not briefly show the wrong screen.
+
+### Authentication: JWT storage, session restoration, and logout
+
+Treat authentication as a **server-owned session**, not just a frontend boolean. A protected route improves navigation and user experience; it does not secure an API. The backend must authenticate every request and authorize access to each resource.
+
+**JWT facts interviewers expect**
+- A JWT is usually **signed, not encrypted**. Its claims can be decoded by anyone who has the token; never put secrets in its payload.
+- Decoding a token in the browser is not signature or authorization validation. The server validates the signature, issuer, audience, expiry, and applicable permissions.
+- Do not treat a role or `isLoggedIn` value stored in browser state as proof of authorization.
+
+**Storage trade-offs**
+
+| Strategy | Advantages | Risks / considerations |
+|---|---|---|
+| `HttpOnly; Secure; SameSite` session/refresh cookie | JavaScript cannot read the cookie; a good default for first-party web apps | Browser sends it automatically, so design CSRF defenses; configure CORS and credentials correctly |
+| Short-lived access token in memory + refresh token in an `HttpOnly` cookie | Limits persistence of the bearer token while allowing session renewal | Refresh rotation, reuse detection, expiry, and concurrent refresh requests need a server/client contract |
+| Access or refresh token in `localStorage` / `sessionStorage` | Simple to implement and survives the chosen storage lifetime | Any successful same-origin XSS can read it; `sessionStorage` is not an XSS defense |
+
+Prefer a backend-for-frontend (BFF) or `HttpOnly` cookie session when the architecture allows it. If a SPA must use bearer tokens, keep access tokens in memory where practical, use short expiry, and protect refresh tokens with `HttpOnly` cookies. Cookie-based auth still needs an appropriate CSRF strategy (for example SameSite plus server-side origin checks or CSRF tokens, based on deployment). Never ship signing keys or other secrets in frontend code.
+
+**Logout is a coordinated flow**, not only a redirect:
+1. Clear the authenticated UI immediately and remove the in-memory access token.
+2. Clear private server-state caches (for example `queryClient.clear()`), and cancel or ignore in-flight requests so data from the old session cannot repopulate the UI.
+3. Call the server logout/revocation endpoint with the session credential required by the API, while the session cookie is still available when cookie-based auth is used. The server should revoke the refresh token/session and expire the cookie.
+4. Navigate with history replacement to the public/login page. If remote logout fails, keep the user locally logged out and surface the failure; the server-side session may remain valid until revoked or expired.
+5. If the app supports multiple tabs, broadcast the logout event (for example with `BroadcastChannel`) so other tabs clear their UI and caches too.
+
+Example flow for a cookie-backed session (service and cleanup helpers are application-specific):
+
+```jsx
+async function handleLogout() {
+  setUser(null);                         // immediately hide protected UI
+  clearAccessToken();                    // if the app keeps one in memory
+  queryClient.clear();                   // remove private cached responses
+  abortPrivateRequests();
+  navigate("/login", { replace: true });
+
+  try {
+    await authApi.logout();              // server revokes session and expires cookie
+  } catch (error) {
+    showLogoutError(error);               // local logout happened; remote revocation may not
+  }
+}
+```
+
+For access-token refresh, handle `401` separately from `403`: use a single in-flight refresh operation, retry the original request at most once, and clear the session if refresh fails. A `403` normally means the user is authenticated but not allowed to perform that action; it should not automatically log the user out.
+
 ```jsx
 // App.jsx
 import { Routes, Route, Link, Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -1560,17 +1612,26 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));   // separate chunk
 </Suspense>
 ```
 
-- **Suspense:** shows a fallback while a child is "waiting" (lazy component or data).
-- **Error Boundary:** catches render errors in its children and shows a fallback UI.
+- **Suspense** shows its fallback while a descendant using a Suspense-enabled source is not ready. `React.lazy` is supported directly; data suspension depends on the framework or data library. A fetch started in a normal `useEffect` does **not** suspend automatically.
+- Put boundaries at useful UX units (often route or major panel boundaries). Nested boundaries can let independent page regions reveal separately instead of replacing the entire screen with one spinner.
+- **Error Boundary** handles rendering errors; Suspense handles the waiting state. They solve different problems, so use both around lazy-loaded routes/components and provide a retry or recovery path where appropriate.
 
 ```jsx
 import { ErrorBoundary } from "react-error-boundary";
-<ErrorBoundary fallback={<p>Something went wrong</p>}>
-  <Dashboard />
+<ErrorBoundary
+  fallbackRender={() => (
+    <div role="alert">
+      <p>Could not load this section. Please try again later.</p>
+    </div>
+  )}
+>
+  <Suspense fallback={<p>Loading dashboard...</p>}>
+    <Dashboard />
+  </Suspense>
 </ErrorBoundary>
 ```
 
-Lazy loading also applies to images (`loading="lazy"`), and data (pagination, infinite scroll).
+Lazy loading also applies to images (`loading="lazy"`), and data (pagination, infinite scroll). Do not lazy-load every tiny component: extra chunks and loading transitions can make navigation worse. Measure bundle size and user experience, and prioritize route-level or large/rarely used features. A failed dynamic import may need a page reload or explicit cache-busting recovery depending on deployment and stale CDN assets.
 
 ---
 
@@ -1702,6 +1763,8 @@ localStorage.removeItem("token");
 // Values are strings: use JSON.stringify / JSON.parse for objects.
 ```
 
+This snippet demonstrates the Web Storage API only. Avoid storing production session secrets this way; see [Authentication: JWT storage, session restoration, and logout](#authentication-jwt-storage-session-restoration-and-logout) for the security trade-offs.
+
 **Testing the layers**
 
 ```ts
@@ -1737,6 +1800,8 @@ expect(screen.getByRole("button")).toHaveTextContent("1");
 - [ ] Map DTOs to domain models in one place (mappers)
 - [ ] One HTTP client and one `AppError` type
 - [ ] Server data in TanStack Query, not in Redux/Context
+- [ ] Treat client-side route guards as UX; enforce authentication and authorization on the server
+- [ ] Choose token/session storage with an explicit XSS/CSRF threat model; clear private caches on logout
 - [ ] Memoize only after measuring
 - [ ] Split contexts; memoize provider values
 - [ ] Lazy load routes; add error boundaries
@@ -1752,3 +1817,62 @@ expect(screen.getByRole("button")).toHaveTextContent("1");
 2. **Intermediate:** `useEffect` and dependency arrays, `useRef`, Context + Provider, routing, API calls, custom hooks
 3. **Advanced:** memoization internals, concurrent hooks (`useTransition`, `useDeferredValue`), TanStack Query, TypeScript, testing
 4. **Expert:** layered architecture (DTO, domain, mapper, repository), SSR/Next.js, monorepo, micro-frontends, observability
+
+---
+
+## 20. Senior-Level Interview Discussion
+
+At 10+ years, interviewers usually look for **trade-offs, failure modes, and team-scale decisions**, not just API definitions. Structure an answer as: constraints → options → trade-offs → decision → how you would measure or test it.
+
+| Interview prompt | Strong answer should cover |
+|---|---|
+| How would you design state for a large application? | Separate local UI state, URL state, server/cache state, and cross-feature client state. Choose tools accordingly; explain cache invalidation and ownership rather than putting everything in Redux or Context. |
+| How do you secure authentication in a React app? | Browser storage threat model, XSS and CSRF, cookie/session or BFF options, refresh rotation, server-side authorization, logout/revocation, and cross-tab behavior. |
+| How do you diagnose a slow React page? | Reproduce and profile first; distinguish expensive rendering from network or layout work; inspect component commits and bundle size; optimize the measured bottleneck (state placement, memoization, virtualization, splitting). |
+| When would you use Suspense? | Explain what actually suspends in the chosen stack, boundary placement, loading UX, error-boundary pairing, and why an ordinary effect-based fetch does not suspend. |
+| How do you prevent stale or duplicate requests? | Query cache keys and invalidation, `AbortSignal`/cancellation, race handling, deduplication, optimistic updates with rollback, and clear ownership of retries. |
+| How do you make a component API reusable at scale? | Composition and controlled/uncontrolled modes, accessibility and keyboard behavior, stable contracts, sensible defaults, styling/theming seams, and tests for public behavior. Avoid over-generalized abstractions. |
+| What changes when rendering with SSR or React Server Components? | Server/client boundaries, hydration and mismatch risks, serializable props, browser-only APIs, caching, data exposure, and the effect on bundle size and interactivity. |
+| How would you test a critical user flow? | Unit-test pure domain/mapping logic, integration-test user-visible behavior with React Testing Library and network mocks, and use a small number of end-to-end tests for high-value flows. Include accessibility and failure paths. |
+| How do you evolve a large frontend safely? | Feature ownership and boundaries, incremental migration, shared design-system/API contracts, observability, performance budgets, CI checks, and rollout/rollback strategy. |
+
+**Senior answer checklist:** state assumptions; distinguish frontend UX from backend guarantees; discuss at least one failure mode; explain why an alternative was rejected; describe how you would verify the outcome.
+
+---
+
+## 21. React-Specific Interview Question Bank
+
+These are common React-focused prompts, not guaranteed questions. Practice explaining the reasoning and trade-offs, then support the answer with a small example.
+
+| Prompt | Key points a strong answer should include |
+|---|---|
+| What causes a component to re-render? | Its state, consumed context, or parent rendering; `memo` can skip some parent-driven renders when props compare equal, but does not block the component's own state or context updates. A render does not necessarily mean React changed the DOM. |
+| What are render and commit? | Render calculates the next UI and should stay pure; commit applies changes to the host environment. Effects run after commit, while layout effects run before paint. Rendering may be repeated or abandoned. |
+| How does reconciliation use keys? | Keys identify siblings across renders. Stable keys preserve the right component identity/state; changing a key intentionally resets identity. Index keys are unsafe when a list can reorder, insert, or delete items. |
+| Why use a functional state updater? | State values belong to a particular render; queued updates may be batched. `setCount(c => c + 1)` composes updates against the latest queued state and avoids stale captured values. |
+| What does Strict Mode do? | Development-only checks can re-run render logic and perform an extra effect setup/cleanup cycle to expose impurity and missing cleanup. Code should be correct under repeated setup; do not use a `didRun` ref to hide the issue. |
+| When should logic go in an event handler versus an effect? | Event handlers represent a specific interaction; effects synchronize with external systems after rendering. Derived values and event-specific work usually do not need an effect. |
+| How do effect dependencies and cleanup work? | Include every reactive value used by the effect. Cleanup runs before a changed effect is set up again and on unmount. Use cancellation/ignore patterns to prevent stale asynchronous results from winning races. |
+| `useEffect` vs `useLayoutEffect`? | Both synchronize after commit; layout effect runs before paint and can block it, so reserve it for layout measurement or avoiding visible flicker. Prefer `useEffect` otherwise; account for SSR. |
+| When are `memo`, `useMemo`, and `useCallback` useful? | They are performance tools, not correctness tools. Profile first, understand shallow/reference equality and cache invalidation, and avoid adding them when work is cheap or dependencies make them ineffective. |
+| Why might Context cause broad renders? | Consumers update when the provider value changes by identity. Split contexts by concern or use selector-capable state tools for high-frequency, large state; memoizing the provider object only addresses needless identity changes. |
+| How do transitions differ from debouncing? | A transition marks React rendering as non-urgent and interruptible; it does not rate-limit a network request. Debouncing delays work by time and can reduce request volume. |
+| When does Suspense show its fallback? | Only when a descendant uses a Suspense-enabled source (including `lazy`). A regular fetch in an effect does not suspend. Pair loading boundaries with error boundaries and choose a boundary size that fits the UX. |
+| What errors do Error Boundaries catch? | Rendering errors in descendant trees, not ordinary event-handler errors or arbitrary asynchronous callbacks. Provide a recovery path and report errors; handle async failures in the relevant promise/query state. |
+| How do SSR and hydration affect React code? | Initial client output must match server HTML. Avoid render-time dependence on `window`, random values, or differing time/locale data; use the framework's client-only mechanisms for browser-only work. |
+| What is the React Server Component boundary? | Server Components run on the server and can access server-only data; Client Components are needed for state, effects, and browser interaction. Keep secrets server-side and pass only safe serializable data across the boundary. |
+| When is `useSyncExternalStore` appropriate? | When React must subscribe consistently to a store or external mutable source. The subscription needs cleanup and the snapshot must be stable when unchanged; SSR needs a compatible server snapshot. |
+| How do you handle server data versus UI state? | Server data needs caching, deduplication, invalidation, retries, and stale/fresh semantics; use a query/cache layer. Keep transient UI state local or in the URL when it should be shareable/bookmarkable. |
+| How do you design a reusable form or input? | Specify controlled and uncontrolled modes, validation/error contracts, labels and accessible descriptions, keyboard behavior, focus handling, and how the component composes with native form semantics. |
+
+### React coding-round practice
+
+Practice implementing the behavior, not just the happy-path markup:
+
+- **Autocomplete/search:** controlled input, debounce, loading/error/empty states, request cancellation or stale-result protection, keyboard navigation, and accessible suggestions.
+- **Modal/dialog:** portal, Escape and backdrop behavior, focus placement/restoration, keyboard focus containment, and cleanup when closed.
+- **Tabs or accordion:** clear controlled/uncontrolled API, correct keyboard interactions, semantic roles, and stable identity.
+- **Paginated or infinite list:** URL/cache state, duplicate-request prevention, cancellation, loading more versus initial loading, and empty/error/retry states.
+- **Multi-step form:** validation, preserving or intentionally discarding step state, back/forward behavior, submission pending/error/success states, and preventing duplicate submits.
+
+In a senior interview, clarify requirements first, describe state ownership and edge cases, implement the smallest coherent API, then test interactions and accessibility. Explain what you would change for production scale (virtualization, caching, telemetry, and error recovery) without prematurely building it into a small exercise.
